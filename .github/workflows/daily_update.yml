@@ -16,15 +16,33 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
+          cache: pip
+          cache-dependency-path: requirements-api.txt
 
       - name: Install dependencies
         run: pip install -r requirements-api.txt
 
-      - name: Run daily update pipeline
+      # This job used to run `python daily_update.py`, a file that does not exist, so it failed every
+      # night. It now runs the same five stages the API and the Airflow DAG run.
+      - name: Run pipeline (prices + news -> sentiment -> dataset -> train -> evaluate)
         env:
-          REDDIT_CLIENT_ID: ${{ secrets.REDDIT_CLIENT_ID }}
-          REDDIT_CLIENT_SECRET: ${{ secrets.REDDIT_CLIENT_SECRET }}
-          TWITTER_BEARER_TOKEN: ${{ secrets.TWITTER_BEARER_TOKEN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-        run: python daily_update.py
+          PYTHONPATH: .
+          MLFLOW_DISABLE_TELEMETRY: "true"
+        run: |
+          python -m src.ingestion.run_all
+          python -m src.sentiment.run
+          python -m src.timeseries.run
+          python -m src.models.run_train
+          python -m src.models.run_eval
+
+      # The repository has no DVC remote or storage configured, so keep the results as a downloadable
+      # artifact of the run instead of discarding them.
+      - name: Upload dataset, model and metrics
+        uses: actions/upload-artifact@v4
+        with:
+          name: market-update-${{ github.run_id }}
+          path: |
+            data/processed/
+            models/lstm_best.pt
+            models/scaler.json
+          retention-days: 14
