@@ -296,8 +296,13 @@
             try {
                 const response = await fetch('/metrics');
                 const data = await response.json();
-                document.getElementById('f1-score').innerText = `F1: ${data.f1_score}`;
-                document.getElementById('rmse-val').innerText = `RMSE: ${data.rmse}`;
+                const fmt = v => (typeof v === 'number' ? v.toFixed(3) : v);
+                document.getElementById('f1-score').innerText = `F1: ${fmt(data.f1_score)}`;
+                // Accuracy is shown next to the "always guess the commonest direction" baseline and the
+                // number of validation hours it was measured on, so a small or lucky sample is visible.
+                const extra = data.baseline_accuracy === undefined ? '' :
+                    ` · accuracy ${fmt(data.accuracy)} vs baseline ${fmt(data.baseline_accuracy)} (n=${data.n_val})`;
+                document.getElementById('rmse-val').innerText = `RMSE: ${fmt(data.rmse)}${extra}`;
             } catch (e) {
                 console.error("Error fetching metrics:", e);
             }

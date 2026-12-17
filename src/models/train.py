@@ -1,48 +1,45 @@
 # src/models/train.py
-import mlflow
-import mlflow.pytorch
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
-from sklearn.metrics import accuracy_score, f1_score
 
-def train_model(model, model_name, X_train, y_train, X_val, y_val,
-                epochs=20, lr=0.001):
+from src.models.common import evaluate_model
 
-    loader = DataLoader(TensorDataset(X_train, y_train), batch_size=32, shuffle=True)
+
+def fit(model, X_train, y_train, epochs=20, lr=0.001, batch_size=32, seed=42):
+    """Plain training loop. Returns the model."""
+    X_train = torch.as_tensor(X_train, dtype=torch.float32)
+    y_train = torch.as_tensor(y_train).float()
+    generator = torch.Generator().manual_seed(seed)
+    loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size,
+                        shuffle=True, generator=generator)
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     loss_fn = nn.BCEWithLogitsLoss()
+    for _ in range(epochs):
+        model.train()
+        for xb, yb in loader:
+            optimizer.zero_grad()
+            # reshape(-1), not squeeze(): a last batch of one row used to give a 0-d tensor and crash
+            loss = loss_fn(model(xb).reshape(-1), yb)
+            loss.backward()
+            optimizer.step()
+    return model
+
+
+def train_model(model, model_name, X_train, y_train, X_val, y_val, epochs=20, lr=0.001):
+    """Train, score on the validation windows, log to MLflow. Returns the validation metrics."""
+    import mlflow          # imported here so the rest of the package works without MLflow installed
+    import mlflow.pytorch
 
     with mlflow.start_run(run_name=model_name):
         mlflow.log_params({"model": model_name, "epochs": epochs, "lr": lr})
-
-        for epoch in range(epochs):
-            model.train()
-            for xb, yb in loader:
-                optimizer.zero_grad()
-                loss = loss_fn(model(xb).squeeze(), yb.float())
-                loss.backward()
-                optimizer.step()
-
-        # Evaluate
-        model.eval()
-        with torch.no_grad():
-            outputs = model(X_val)
-            if outputs.dim() > 1:
-                outputs = outputs.squeeze()
-            else:
-                outputs = outputs.view(-1)
-            preds = (torch.sigmoid(outputs) > 0.5).cpu().numpy()
-            y_true = y_val.cpu().numpy()
-            
-            # Ensure at least 1D for sklearn metrics
-            import numpy as np
-            preds = np.atleast_1d(preds)
-            y_true = np.atleast_1d(y_true)
-            
-        acc = accuracy_score(y_true, preds)
-        f1  = f1_score(y_true, preds, average="weighted")
-
-        mlflow.log_metrics({"accuracy": acc, "f1_score": f1})
-        mlflow.pytorch.log_model(model, model_name)
-        print(f"{model_name} — Accuracy: {acc:.4f} | F1: {f1:.4f}")
+        fit(model, X_train, y_train, epochs=epochs, lr=lr)
+        metrics = evaluate_model(model, X_val, y_val)
+        mlflow.log_metrics({k: v for k, v in metrics.items() if k != "n"})
+        # serialization_format: MLflow 3 changed the default to "pt2", which needs an input_example and
+        # made this call fail on a fresh install. "pickle" is the previous default.
+        # pip_requirements: otherwise MLflow re-imports the model in a subprocess to infer them.
+        mlflow.pytorch.log_model(model, model_name, serialization_format="pickle",
+                                 pip_requirements=[f"torch=={torch.__version__.split('+')[0]}"])
+        print(f"{model_name} — Accuracy: {metrics['accuracy']:.4f} | F1: {metrics['f1_score']:.4f}")
+    return metrics

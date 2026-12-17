@@ -7,18 +7,17 @@ jobs:
   test-and-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v4
-        with: { python-version: "3.10" }
+        uses: actions/setup-python@v5
+        with: { python-version: "3.10", cache: pip }
 
       - name: Install dependencies
         run: |
           pip install --upgrade pip
-          pip install httpx pytest fastapi pandas
+          pip install httpx pytest fastapi pandas numpy scikit-learn
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install numpy
 
       - name: Run tests
         run: PYTHONPATH=. pytest tests/

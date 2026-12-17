@@ -1,76 +1,75 @@
+import json
 import os
+
 import pandas as pd
 import torch
-from src.models.rnn_model import RNNModel
-from src.models.lstm_model import LSTMModel
+
+from src.models.common import (FEATURES, LOOKBACK, METRICS_PATH, MODEL_PATH, SEED, apply_scaler,
+                               fit_scaler, majority_baseline, make_windows, save_scaler,
+                               split_time_ordered)
 from src.models.gru_model import GRUModel
+from src.models.lstm_model import LSTMModel
+from src.models.rnn_model import RNNModel
 from src.models.train import train_model
 
-def prepare_data(df, lookback=24):
-    # This is a simple preparation. In a real scenario, you'd scale data.
-    # Features: Open, High, Low, Close, Volume, positive, negative, neutral, sentiment_score
-    features = ["Open", "High", "Low", "Close", "Volume", "positive", "negative", "neutral", "sentiment_score"]
-    data = df[features].values
-    target = df["direction"].values
-    
-    X, y = [], []
-    for i in range(len(data) - lookback):
-        X.append(data[i:i+lookback])
-        y.append(target[i+lookback])
-    
-    return torch.tensor(X, dtype=torch.float32), torch.tensor(y, dtype=torch.long)
+MIN_ROWS = 20
+
 
 def main():
     if not os.path.exists("data/processed/timeseries.csv"):
         print("Processed data not found. Run timeseries builder first.")
         return
-    
+
     df = pd.read_csv("data/processed/timeseries.csv", index_col=0)
-    if len(df) < 20:
+    if len(df) < MIN_ROWS:
         print(f"Not enough data to train ({len(df)} rows).")
         return
-    
-    X, y = prepare_data(df)
-    
-    # Split
-    split = int(0.8 * len(X))
-    X_train, X_val = X[:split], X[split:]
-    y_train, y_val = y[:split], y[split:]
-    
+
+    X, y = make_windows(df, LOOKBACK)
+    X_train, X_val, y_train, y_val = split_time_ordered(X, y)
+    if len(X_train) == 0 or len(X_val) == 0:
+        print(f"Not enough data for a train/validation split ({len(X)} windows of {LOOKBACK} hours).")
+        return
+
+    # Scale with statistics from the training windows only, and keep them for the API.
+    scaler = fit_scaler(X_train)
+    save_scaler(scaler)
+    X_train, X_val = apply_scaler(X_train, scaler), apply_scaler(X_val, scaler)
+    X_train, X_val = torch.tensor(X_train), torch.tensor(X_val)
+    y_train, y_val = torch.tensor(y_train), torch.tensor(y_val)
+
     input_size = X_train.shape[2]
-    
-    # Train LSTM
-    print("Training LSTM...")
-    lstm = LSTMModel(input_size=input_size)
-    train_model(lstm, "LSTM", X_train, y_train, X_val, y_val)
-    
-    # Train GRU
-    print("Training GRU...")
-    gru = GRUModel(input_size=input_size)
-    train_model(gru, "GRU", X_train, y_train, X_val, y_val)
-    
-    # Train RNN
-    print("Training RNN...")
-    rnn = RNNModel(input_size=input_size)
-    train_model(rnn, "RNN", X_train, y_train, X_val, y_val)
-    
-    # Save best (placeholder for best)
-    os.makedirs("models", exist_ok=True)
-    torch.save(lstm.state_dict(), "models/lstm_best.pt")
-    
-    # Save latest metrics for API
-    import json
-    # Use metrics from the last run (RNN as example, or average)
+    assert input_size == len(FEATURES)
+    results = {}
+    for name, cls in (("LSTM", LSTMModel), ("GRU", GRUModel), ("RNN", RNNModel)):
+        print(f"Training {name}...")
+        torch.manual_seed(SEED)                      # same initial weights every run
+        model = cls(input_size=input_size)
+        results[name] = train_model(model, name, X_train, y_train, X_val, y_val)
+        if name == "LSTM":                           # the API serves the LSTM
+            os.makedirs("models", exist_ok=True)
+            torch.save(model.state_dict(), MODEL_PATH)
+
+    baseline = majority_baseline(y_train.numpy(), y_val.numpy())
+    served = results["LSTM"]
     latest_metrics = {
-        "f1_score": 1.0, # Placeholder from my previous run output
-        "accuracy": 1.0,
-        "rmse": 0.0, # Not used in classification but placeholder
-        "last_trained": pd.Timestamp.now().isoformat()
+        # Real validation numbers for the served LSTM (these used to be hard-coded to 1.0).
+        "f1_score": round(served["f1_score"], 4),
+        "accuracy": round(served["accuracy"], 4),
+        "rmse": round(served["rmse"], 4),            # of predicted P(up) vs the 0/1 outcome
+        "baseline_accuracy": round(baseline, 4),     # always predicting the majority class
+        "n_train": int(len(X_train)),
+        "n_val": int(len(X_val)),
+        "models": {k: {m: round(v, 4) if isinstance(v, float) else v for m, v in r.items()}
+                   for k, r in results.items()},
+        "last_trained": pd.Timestamp.now().isoformat(),
     }
-    with open("data/processed/metrics.json", "w") as f:
-        json.dump(latest_metrics, f)
-    
+    METRICS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    METRICS_PATH.write_text(json.dumps(latest_metrics))
+    print(f"Validation accuracy {served['accuracy']:.3f} vs majority-class baseline {baseline:.3f} "
+          f"on {len(X_val)} windows.")
     print("Models and metrics saved.")
+
 
 if __name__ == "__main__":
     main()

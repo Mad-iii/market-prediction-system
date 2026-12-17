@@ -14,11 +14,15 @@ def build_timeseries(price_df, sentiment_df):
     ) / (sentiment_df["positive"] + sentiment_df["negative"] + sentiment_df["neutral"] + 1e-9)
 
     price_df.index = pd.to_datetime(price_df.index, utc=True).tz_convert(None)
-    price_df = price_df.resample("1h").last()
+    price_df = price_df.resample("1h").last().dropna(subset=["Close"])   # trading hours only
 
-    merged = price_df.join(sentiment_df, how="inner")
-    merged.dropna(inplace=True)
+    # Target: did the NEXT trading bar close higher (1) or not (0)?
+    # Computed on the full price series, before joining the sentiment: after the inner join the
+    # "next row" is the next hour that has news, which can be many hours away. The final bar has
+    # no next bar, so it has no label and is dropped (before, NaN > x gave it a false "down").
+    next_close = price_df["Close"].shift(-1)
+    price_df["direction"] = (next_close > price_df["Close"]).astype(int)
+    price_df = price_df[next_close.notna()]
 
-    # Target: market direction (1 = up, 0 = down)
-    merged["direction"] = (merged["Close"].shift(-1) > merged["Close"]).astype(int)
+    merged = price_df.join(sentiment_df, how="inner").dropna()
     return merged
