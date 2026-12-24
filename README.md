@@ -10,16 +10,14 @@ The system pulls hourly S&P 500 prices and news headlines (RSS), scores the head
 
 > The Reddit and Twitter scrapers in `src/ingestion/` are not part of the pipeline: `run_all.py` fetches prices and RSS news only.
 
-```
-Raw Data (yfinance, RSS, Reddit, Twitter)
-        ↓
-  Sentiment Analysis (VADER)
-        ↓
-  Time-Series Feature Engineering
-        ↓
-        LSTM Model Training (PyTorch)
-        ↓
-    FastAPI Prediction Endpoint
+```mermaid
+flowchart LR
+    Y[Hourly S&P 500 prices<br/>yfinance] --> F[Feature building]
+    N[News headlines<br/>RSS] --> V[VADER sentiment] --> F
+    F --> T[Train LSTM, GRU and RNN<br/>PyTorch]
+    T --> E[Compare with always guessing<br/>the commonest direction]
+    T --> A[FastAPI<br/>next-hour direction]
+    A --> D[Dashboard]
 ```
 
 ---
@@ -54,7 +52,7 @@ The pipeline is fully reproducible via [DVC](https://dvc.org/):
 
 | Stage | Script | Description |
 |---|---|---|
-| `ingest` | `src/ingestion/run_all.py` | Fetch stock prices, news, Reddit & Twitter posts |
+| `ingest` | `src/ingestion/run_all.py` | Fetch stock prices and news headlines |
 | `sentiment` | `src/sentiment/run.py` | Score each item with VADER & Transformers |
 | `timeseries` | `src/timeseries/run.py` | Engineer lag features, rolling stats |
 | `train` | `src/models/run_train.py` | Scale features, train LSTM, GRU and RNN → saves `models/lstm_best.pt`, `models/scaler.json` and real validation metrics |
@@ -171,4 +169,4 @@ The tests use synthetic data with a planted pattern (see `tests/helpers.py`), no
 
 ## 📄 License
 
-This project is open source. See `LICENSE` for details.
+MIT. See [LICENSE](LICENSE).
